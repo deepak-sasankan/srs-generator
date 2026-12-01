@@ -23,6 +23,10 @@ export function currentVersion(p: Project): Version | undefined {
 
 const joinList = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
 
+export const LANGUAGES = ["English", "Hindi", "Tamil", "Kannada", "Telugu", "Malayalam", "Marathi", "Bengali", "Gujarati", "Punjabi", "Urdu", "Odia", "Assamese", "Arabic", "French", "German", "Spanish", "Portuguese", "Italian", "Chinese", "Japanese", "Korean", "Russian", "Indonesian", "Thai", "Vietnamese"];
+
+export function requirementIds(srs: Srs): string[] { return [...srs.functional, ...srs.nonFunctional].map((r) => r.id); }
+
 function addLanguage(text: string, lang: string): string {
   const extend = (list: string) => {
     const items = list.split(/,\s*|\s+and\s+/);
@@ -45,12 +49,15 @@ export function applyFeedback(srs: Srs, feedback: Feedback[]): Srs {
       handled = true;
     }
     const lang = fb.text.match(/add\s+(\w+)\s+to\s+(?:the\s+)?phase\s*2/i);
-    if (lang) {
-      const name = lang[1][0].toUpperCase() + lang[1].slice(1).toLowerCase();
-      for (const r of next.functional) r.text = addLanguage(r.text, name);
-      handled = true;
+    const known = lang ? LANGUAGES.find((l) => l.toLowerCase() === lang[1].toLowerCase()) : undefined;
+    if (known) {
+      let changed = false;
+      for (const r of next.functional) { const t = addLanguage(r.text, known); if (t !== r.text) { r.text = t; changed = true; } }
+      if (changed) handled = true; // "add Tamil to Phase 2" when Tamil is already listed or no Phase 2 line exists changes nothing
     }
     if (!handled && target) target.note = `Client note: ${fb.text}`;
+    // Never drop feedback silently: if nothing could be applied automatically, surface it as an open point.
+    else if (!handled) next.openPoints.push(`Feedback from ${fb.author} on ${fb.on} needs manual handling: ${fb.text}`);
     fb.applied = true;
   }
   return next;
@@ -86,7 +93,7 @@ export function approve(p: Project, now = new Date()): Version {
   const base = currentVersion(p);
   if (!base) throw new Error("there is no draft to approve");
   if (p.locked) throw new Error("already locked");
-  if (p.feedback.some((f) => !f.applied)) throw new Error("apply or dismiss the open feedback before approving");
+  if (p.feedback.some((f) => !f.applied)) throw new Error("apply the open feedback before approving");
   const v: Version = { label: "v1.0", date: fmtDate(now), note: "Baseline · read-only", srs: clone(base.srs), locked: true };
   p.versions.push(v);
   p.locked = true;

@@ -137,3 +137,51 @@ test("sample transcripts are well formed", () => {
   assert.equal(SAMPLE_TRANSCRIPTS.length, 6);
   for (const t of SAMPLE_TRANSCRIPTS) assert.ok(t.match >= 60 && t.match <= 100 && t.facts.length > 0);
 });
+
+// ------------------------------------------------------------------ QA regression tests
+
+function draftedProject(answers: Record<string, string> = SAMPLE_ANSWERS): Project {
+  const p = V.newProject("qa-project", { ...SAMPLE_PROJECT });
+  p.inputs = SAMPLE_INPUTS.map((i) => ({ ...i }));
+  p.qa = buildQuestions(p.industry).map((q) => ({ ...q, answer: answers[q.id] }));
+  p.transcriptId = SAMPLE_TRANSCRIPTS[0].id;
+  const { srs } = runPipeline(p);
+  V.addDraft(p, srs);
+  return p;
+}
+
+test("regression: 'add it to Phase 2' is not read as the language \"It\"", () => {
+  const p = draftedProject();
+  p.feedback = [{ id: "fb-1", author: "Client", on: "FR-008", text: "Please add it to Phase 2" }];
+  const v = V.applyAllFeedback(p);
+  assert.ok(!v.srs.functional.some((r) => /\bIt\b/.test(r.text)));
+  assert.equal(v.srs.functional.find((r) => r.id === "FR-008")!.note, "Client note: Please add it to Phase 2");
+});
+
+test("regression: feedback that cannot be applied is never silently dropped", () => {
+  const p = draftedProject();
+  // a known language that is already listed changes nothing, and so must not count as handled
+  p.feedback = [{ id: "fb-1", author: "Client", on: "FR-008", text: "add Tamil to Phase 2" }, { id: "fb-2", author: "Client", on: "NOPE-1", text: "Make it pop" }];
+  const v = V.applyAllFeedback(p);
+  const fr8 = v.srs.functional.find((r) => r.id === "FR-008")!;
+  assert.ok(fr8.note?.includes("add Tamil to Phase 2"), "kept as a note on the requirement");
+  assert.ok(v.srs.openPoints.some((o) => o.includes("Make it pop")), "unknown target surfaces as an open point");
+});
+
+test("regression: team size and timeline come from the scale answer, not unrelated numbers", () => {
+  const p = draftedProject({ ...SAMPLE_ANSWERS, scale: "5 months, 3 developers, budget ₹10–15 lakh.", users: "Buyers use up to 3 devices and keep 12 months of order history." });
+  const { srs } = runPipeline(p);
+  assert.ok(srs.assumptions[0].includes("5 months") && srs.assumptions[0].includes("3 developers"), srs.assumptions[0]);
+  assert.ok(!srs.assumptions[0].includes("team of 5"), "no invented team size (was devs + 2)");
+  assert.ok(srs.sections[1].body.some((b) => b.includes("₹10–15 lakh")));
+});
+
+test("regression: budgets in other currencies are understood", () => {
+  const p = draftedProject({ ...SAMPLE_ANSWERS, scale: "4 months, 2 developers, budget $40k-60k" });
+  assert.ok(runPipeline(p).srs.sections[1].body.some((b) => b.includes("$40 k–60 k") || b.includes("$40k–60 k") || /\$40.*60/.test(b)));
+});
+
+test("regression: requirementIds lists functional and non-functional ids", () => {
+  const ids = V.requirementIds(draftedProject().versions[0].srs);
+  assert.ok(ids.includes("FR-001") && ids.includes("NFR-008"));
+});

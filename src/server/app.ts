@@ -21,7 +21,8 @@ const bad = (m: string) => new HttpError(400, m);
 function body(req: IncomingMessage): Promise<Record<string, unknown>> {
   return new Promise((ok, fail) => {
     const chunks: Buffer[] = []; let size = 0;
-    req.on("data", (c: Buffer) => { size += c.length; if (size > MAX_BODY) { fail(new HttpError(413, "body too large")); req.destroy(); } else chunks.push(c); });
+    let over = false; // keep draining (and discarding) the upload so the 413 response can be delivered instead of a reset connection
+    req.on("data", (c: Buffer) => { size += c.length; if (over) return; if (size > MAX_BODY) { over = true; chunks.length = 0; fail(new HttpError(413, "body too large")); } else chunks.push(c); });
     req.on("end", () => {
       const text = Buffer.concat(chunks).toString("utf8");
       if (!text) return ok({});
@@ -68,6 +69,9 @@ export function createApp(opts: AppOptions): Server {
         return json(res, 201, p);
       }
     }
+    // Parse the body BEFORE loading the project: load → modify → save must run without an await in between,
+    // otherwise two concurrent requests both start from the same state and the second save erases the first.
+    const pre = m === "POST" ? await body(req) : {};
     const p = project(path[1]);
     const act = path[2];
     const save = (status = 200) => { store.save(p); json(res, status, p); };
@@ -88,7 +92,15 @@ export function createApp(opts: AppOptions): Server {
       return save();
     }
     if (m !== "POST") throw new HttpError(405, "method not allowed");
-    const b = await body(req);
+    const b = pre;
+    const frozen = ["inputs", "clarify", "transcript", "template"];
+    if (p.locked && frozen.includes(act ?? "")) throw bad("the SRS is locked; raise a change request instead");
+    const cur = V.currentVersion(p)?.srs;
+    const reqId = (v: unknown): string => {
+      const id = typeof v === "string" ? v.trim() : "";
+      if (!cur || !V.requirementIds(cur).includes(id)) throw bad("`on` must be the ID of a requirement in the current draft, for example FR-003");
+      return id;
+    };
 
     switch (`${m} ${act}${path[3] ? "/" + path[3] : ""}`) {
       case "POST stage": {
@@ -140,16 +152,17 @@ export function createApp(opts: AppOptions): Server {
       }
       case "POST review/feedback": {
         if (p.locked) throw bad("the project is locked");
-        p.feedback.push({ id: `fb-${p.feedback.length + 1}`, author: str(b, "author", 1, 80), on: str(b, "on", 1, 20), text: str(b, "text", 1, 1000) });
+        p.feedback.push({ id: `fb-${p.feedback.length + 1}`, author: str(b, "author", 1, 80), on: reqId(b.on), text: str(b, "text", 1, 1000) });
         p.reviewState = "feedback"; return save(201);
       }
       case "POST review/apply": try { V.applyAllFeedback(p); p.reviewState = "reviewing"; return save(); } catch (e) { throw bad((e as Error).message); }
       case "POST review/approve": try { V.approve(p); return save(); } catch (e) { throw bad((e as Error).message); }
-      case "POST change-requests": try { V.raiseChangeRequest(p, { title: str(b, "title", 1, 120), description: str(b, "description", 1, 1000), on: str(b, "on", 1, 20) }); return save(201); } catch (e) { if (e instanceof HttpError) throw e; throw bad((e as Error).message); }
+      case "POST change-requests": try { V.raiseChangeRequest(p, { title: str(b, "title", 1, 120), description: str(b, "description", 1, 1000), on: reqId(b.on) }); return save(201); } catch (e) { if (e instanceof HttpError) throw e; throw bad((e as Error).message); }
       case "POST change-requests/process": try { V.processChangeRequest(p, str(b, "id", 1, 20)); return save(); } catch (e) { throw bad((e as Error).message); }
       case "POST change-requests/approve": try { V.approveChangeRequest(p, str(b, "id", 1, 20)); return save(); } catch (e) { throw bad((e as Error).message); }
       case "POST comments": {
-        p.comments.push({ id: `c-${p.comments.length + 1}`, section: str(b, "section", 1, 20), quote: str(b, "quote", 1, 600), text: str(b, "text", 1, 1000) });
+        const sec = str(b, "section", 1, 20); if (!cur?.sections.some((x) => x.id === sec)) throw bad("section must be one of " + (cur?.sections.map((x) => x.id).join(", ") ?? "none yet"));
+        p.comments.push({ id: `c-${p.comments.length + 1}`, section: sec, quote: str(b, "quote", 1, 600), text: str(b, "text", 1, 1000) });
         return save(201);
       }
       case "POST comments/rewrite": {

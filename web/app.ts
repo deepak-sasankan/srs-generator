@@ -23,7 +23,14 @@ async function api<T = Project>(path: string, method = "GET", data?: unknown): P
 }
 function toast(msg: string) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); setTimeout(() => t.classList.remove("show"), 2200); }
 async function act<T>(fn: () => Promise<T>): Promise<T | undefined> {
-  try { error = ""; return await fn(); } catch (e) { error = (e as Error).message; render(); return undefined; }
+  try { error = ""; return await fn(); } catch (e) {
+    error = (e as Error).message;
+    // render() rebuilds the view; keep whatever the person typed so a failed request never wipes their input.
+    const typed = [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("#view input[id], #view textarea[id]")].filter((x) => x.type !== "file").map((x) => [x.id, x.value] as const);
+    render();
+    for (const [id, value] of typed) { const el = document.getElementById(id) as HTMLInputElement | HTMLTextAreaElement | null; if (el && el.value !== value) { el.value = value; el.dispatchEvent(new Event("input")); } }
+    return undefined;
+  }
 }
 
 // ------------------------------------------------------------------ chrome
@@ -258,7 +265,7 @@ document.addEventListener("click", async (e) => {
     case "style": project!.template.style = el.dataset.v as Project["template"]["style"]; project!.template.coverName = val("cover"); render(); break;
     case "to-pipeline": return go(() => api(`projects/${id}/template`, "POST", { icon: project!.template.icon, coverName: val("cover"), style: project!.template.style }));
     case "jump": $(el.dataset.id!).scrollIntoView({ behavior: "smooth", block: "start" }); break;
-    case "export": window.open(`/api/projects/${id}/export?format=${el.dataset.f}${el.dataset.f === "html" ? "" : ""}`, "_blank"); if (el.dataset.f === "html") toast("Use the browser's Print → Save as PDF"); break;
+    case "export": window.open(`/api/projects/${id}/export?format=${el.dataset.f}`, "_blank"); if (el.dataset.f === "html") toast("Use the browser's Print → Save as PDF"); break;
     case "start-review": await go(() => api(`projects/${id}/review/start`, "POST").then((p) => ({ ...p, stage: "review" as Stage }))); await api(`projects/${id}/stage`, "POST", { stage: "review" }); break;
     case "advance": return go(() => api(`projects/${id}/review/advance`, "POST"));
     case "add-fb": return go(() => api(`projects/${id}/review/feedback`, "POST", { author: val("fa"), on: val("fo"), text: val("ft") }));

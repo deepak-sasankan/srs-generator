@@ -47,11 +47,15 @@ export function extractFacts(ctx: Context): Facts {
   const launchPart = cut < 0 ? loc : loc.slice(0, cut);
   // Speculative mentions ("potentially Kannada too") are not requirements yet.
   const phase2Part = cut < 0 ? "" : loc.slice(cut).replace(/(potentially|possibly|maybe|perhaps)[^.]*/i, "");
-  const budget = m(/₹\s?([\d.]+)\s?[–-]\s?([\d.]+)\s?lakh/i);
+  // timeline, team and budget are read from the "scale" answer first: the wider corpus may mention
+  // unrelated numbers ("3 months of order history", "supports 3 devices").
+  const scale = ctx.answers.scale ?? "";
+  const ms = (re: RegExp) => scale.match(re) ?? c.match(re);
+  const budget = ms(/(₹|\$|€|£|AED|USD|INR)\s?([\d.,]+)\s?(k|lakh|lakhs|crore|m|million)?\s?(?:[–-]|to)\s?([\d.,]+)\s?(k|lakh|lakhs|crore|m|million)?/i);
   return {
-    months: m(/\((\d+)\s*months?\)/i) ? num(m(/\((\d+)\s*months?\)/i)![1]) : m(/(\d+)\s*months?/i) ? num(m(/(\d+)\s*months?/i)![1]) : undefined,
-    devs: m(/(\d+)\s*devs?/i) ? num(m(/(\d+)\s*devs?/i)![1]) : undefined,
-    budget: budget ? `₹${budget[1]}–${budget[2]} lakh` : undefined,
+    months: ms(/\((\d+)\s*months?\)/i) ? num(ms(/\((\d+)\s*months?\)/i)![1]) : ms(/\b(\d+)\s*[- ]?months?\b/i) ? num(ms(/\b(\d+)\s*[- ]?months?\b/i)![1]) : undefined,
+    devs: ms(/\b(\d+)\s*(?:devs?|developers?|engineers?)\b/i) ? num(ms(/\b(\d+)\s*(?:devs?|developers?|engineers?)\b/i)![1]) : undefined,
+    budget: budget ? `${budget[1]}${budget[2]}${budget[3] ? " " + budget[3].toLowerCase() : ""}–${budget[4]}${budget[5] ? " " + budget[5].toLowerCase() : budget[3] ? " " + budget[3].toLowerCase() : ""}`.replace(/^([A-Z]{3})/, "$1 ") : undefined,
     commissionPct: m(/(\d+(?:\.\d+)?)%\s*(?:platform\s*)?commission|commission\s*(?:is|of)\s*(\d+(?:\.\d+)?)%/i)
       ? num((m(/(\d+(?:\.\d+)?)%\s*(?:platform\s*)?commission|commission\s*(?:is|of)\s*(\d+(?:\.\d+)?)%/i)!.slice(1).find(Boolean))!) : undefined,
     guestLimit: m(/guest checkout[^.]*₹\s?([\d,]+)/i) ? num(m(/guest checkout[^.]*₹\s?([\d,]+)/i)![1]) : undefined,
@@ -165,7 +169,7 @@ export function draftSrs(p: Project): Srs {
   const t = SAMPLE_TRANSCRIPTS.find((x) => x.id === p.transcriptId);
   const conf = confidence(p.inputs.length, p.qa, !!t);
   const assumptions = [
-    f.months ? `The MVP is delivered within ${f.months} months${f.devs ? ` by a team of ${f.devs + 2}` : ""}.` : "The delivery timeline will be agreed before build starts.",
+    f.months ? `The MVP is delivered within ${f.months} months${f.devs ? ` by ${f.devs} developer${f.devs === 1 ? "" : "s"}` : ""}.` : "The delivery timeline will be agreed before build starts.",
     "Third-party providers (payments, logistics, SMS and email) are available through their public APIs.",
     "The client provides brand assets, legal text and seller policies before the content freeze.",
     "Requirements marked Low priority can move to a later phase without affecting launch.",

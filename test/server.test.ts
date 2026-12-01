@@ -123,3 +123,55 @@ test("rewrite needs a provider; with one it calls the Anthropic Messages API", a
   const failing = new AnthropicProvider("k", "m", async () => ({ ok: false, status: 429, json: async () => ({}) }));
   await assert.rejects(failing.rewrite("a", "b"), /HTTP 429/);
 });
+
+async function drafted(s: Awaited<ReturnType<typeof boot>>) {
+  const sample = (await s.call("/api/sample")).data;
+  const id = (await s.call("/api/projects", "POST", sample.project)).data.id as string;
+  const base = `/api/projects/${id}`;
+  await s.call(`${base}/inputs`, "POST", { sample: true });
+  await s.call(`${base}/clarify/start`, "POST");
+  await s.call(`${base}/clarify/sample`, "POST");
+  await s.call(`${base}/pipeline`, "POST");
+  return base;
+}
+
+test("regression: feedback, change requests and comments are validated against the draft", async () => {
+  const s = await boot();
+  try {
+    const base = await drafted(s);
+    assert.equal((await s.call(`${base}/review/feedback`, "POST", { author: "C", on: "FR-999", text: "x" })).status, 400);
+    assert.equal((await s.call(`${base}/review/feedback`, "POST", { author: "C", on: "FR-001", text: "x" })).status, 201);
+    assert.equal((await s.call(`${base}/comments`, "POST", { section: "zz", quote: "q", text: "t" })).status, 400);
+    assert.equal((await s.call(`${base}/comments`, "POST", { section: "s3", quote: "q", text: "t" })).status, 201);
+  } finally { s.close(); }
+});
+
+test("regression: a locked SRS cannot be changed through inputs, answers, template or transcript", async () => {
+  const s = await boot();
+  try {
+    const base = await drafted(s);
+    assert.equal((await s.call(`${base}/review/approve`, "POST")).data.locked, true);
+    for (const [path, body] of [["inputs", { kind: "link", name: "x" }], ["clarify/answer", { id: "users", answer: "x" }], ["template", { icon: "⭐", coverName: "", style: "minimal" }], ["transcript", { id: null }]] as const)
+      assert.equal((await s.call(`${base}/${path}`, "POST", body)).status, 400, path);
+  } finally { s.close(); }
+});
+
+test("regression: concurrent requests on one project do not lose updates", async () => {
+  const s = await boot();
+  try {
+    const sample = (await s.call("/api/sample")).data;
+    const base = `/api/projects/${(await s.call("/api/projects", "POST", sample.project)).data.id}`;
+    const qa = (await s.call(`${base}/clarify/start`, "POST")).data.qa as { id: string }[];
+    await Promise.all(qa.map((q, i) => s.call(`${base}/clarify/answer`, "POST", { id: q.id, answer: `answer ${i}` })));
+    const after = (await s.call(base)).data.qa as { answer?: string }[];
+    assert.equal(after.filter((q) => q.answer).length, qa.length);
+  } finally { s.close(); }
+});
+
+test("regression: an oversized body gets a 413 response, not a reset connection", async () => {
+  const s = await boot();
+  try {
+    const r = await s.call("/api/projects", "POST", { name: "a", brief: "x".repeat(1_200_000), role: "r", industry: "i" });
+    assert.equal(r.status, 413);
+  } finally { s.close(); }
+});
